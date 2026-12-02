@@ -1,0 +1,62 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack ZIP with sources
+        run: |
+          shopt -s nullglob
+          zips=(*.zip)
+          if [ ${#zips[@]} -gt 0 ]; then
+            unzip -o -q "${zips[0]}" -x '.github/*' '__MACOSX/*'
+            rm -f "${zips[0]}"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -qm "Add AppDoctor sources" || true
+            git push || echo "push failed, build continues"
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+
+      - name: Build release APK
+        run: gradle :app:assembleRelease --no-daemon --stacktrace
+        env:
+          SIGN_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          SIGN_STORE_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          SIGN_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SIGN_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AppDoctor-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Publish release "latest"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk AppDoctor.apk
+          gh release delete latest --cleanup-tag --yes || true
+          gh release create latest AppDoctor.apk --prerelease \
+            --title "AppDoctor latest build" \
+            --notes "Automatic build from ${GITHUB_SHA::7}"
